@@ -53,6 +53,7 @@ import org.wso2.carbon.identity.oauth2.model.RequestParameter;
 import org.wso2.carbon.identity.oauth2.token.OAuthTokenReqMessageContext;
 import org.wso2.carbon.identity.oauth2.token.bindings.TokenBinding;
 import org.wso2.carbon.identity.oauth2.token.handlers.grant.AbstractAuthorizationGrantHandler;
+import org.wso2.carbon.identity.oauth2.util.AuthzUtil;
 import org.wso2.carbon.identity.oauth2.util.OAuth2Util;
 import org.wso2.carbon.identity.organization.management.application.OrgApplicationManager;
 import org.wso2.carbon.identity.organization.management.service.OrganizationManager;
@@ -146,6 +147,11 @@ public class OrganizationSwitchGrant extends AbstractAuthorizationGrantHandler {
         // Update the user resident organization if not set already.
         if (StringUtils.isEmpty(authenticatedUser.getUserResidentOrganization())) {
             authenticatedUser.setUserResidentOrganization(appResideOrgId);
+        }
+
+        if (OAuthConstants.UserType.APPLICATION_USER.equals(tokenDO.getTokenType()) &&
+                !StringUtils.equals(authenticatedUser.getUserResidentOrganization(), accessingOrgId)) {
+            AuthzUtil.getUserIdOfAssociatedUser(authenticatedUser);
         }
 
         /* Remove user organization from the authenticated user when switching to the app reside organization in order
