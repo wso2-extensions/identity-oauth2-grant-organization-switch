@@ -57,6 +57,7 @@ import org.wso2.carbon.identity.oauth2.model.AccessTokenDO;
 import org.wso2.carbon.identity.oauth2.model.RequestParameter;
 import org.wso2.carbon.identity.oauth2.token.OAuthTokenReqMessageContext;
 import org.wso2.carbon.identity.oauth2.token.bindings.TokenBinding;
+import org.wso2.carbon.identity.oauth2.util.AuthzUtil;
 import org.wso2.carbon.identity.oauth2.util.OAuth2Util;
 import org.wso2.carbon.identity.organization.management.application.OrgApplicationManager;
 import org.wso2.carbon.identity.organization.management.service.OrganizationManager;
@@ -82,6 +83,8 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.when;
 import static org.wso2.carbon.identity.oauth2.grant.organizationswitch.util.OrganizationSwitchGrantConstants.IMPERSONATED_SUBJECT;
 import static org.wso2.carbon.identity.oauth2.grant.organizationswitch.util.OrganizationSwitchGrantConstants.IMPERSONATING_ACTOR;
@@ -118,6 +121,7 @@ public class OrganizationSwitchGrantTest {
     private TenantManager mockTenantManager;
     private RealmService mockRealmService;
     private MockedStatic<OAuth2Util> mockedOAuth2Util;
+    private MockedStatic<AuthzUtil> mockedAuthzUtil;
     private MockedStatic<Utils> mockOrgUtil;
     private MockedStatic<IdentityTenantUtil> mockIdentityTenantUtil;
     private MockedStatic<OAuthServerConfiguration> mockOAuthServerConfig;
@@ -128,6 +132,7 @@ public class OrganizationSwitchGrantTest {
         mockAccessTokenDO = mock(AccessTokenDO.class);
         mockAuthenticatedUser = mock(AuthenticatedUser.class);
         mockedOAuth2Util = Mockito.mockStatic(OAuth2Util.class);
+        mockedAuthzUtil = Mockito.mockStatic(AuthzUtil.class);
         mockOrgUtil = Mockito.mockStatic(Utils.class);
         mockIdentityTenantUtil = Mockito.mockStatic(IdentityTenantUtil.class);
         mockedOAuth2Util.when(() -> OAuth2Util.findAccessToken(nullable(String.class), anyBoolean()))
@@ -176,6 +181,9 @@ public class OrganizationSwitchGrantTest {
     @BeforeMethod
     public void init() throws OrganizationManagementException {
 
+        mockedAuthzUtil.reset();
+        mockedAuthzUtil.when(() -> AuthzUtil.getUserIdOfAssociatedUser(any(AuthenticatedUser.class)))
+                .thenReturn("shared-user-id");
         oAuth2AccessTokenReqDTO = mock(OAuth2AccessTokenReqDTO.class);
         oAuthTokenReqMessageContext = new OAuthTokenReqMessageContext(oAuth2AccessTokenReqDTO);
         oAuthTokenReqMessageContext.addProperty("OAuthAppDO", mockOAuthAppDO);
@@ -263,6 +271,72 @@ public class OrganizationSwitchGrantTest {
         organizationSwitchGrant.validateGrant(oAuthTokenReqMessageContext);
     }
 
+    @Test(expectedExceptions = IdentityOAuth2ClientException.class,
+            expectedExceptionsMessageRegExp = "User is not allowed to access the organization")
+    public void testSwitchSubOrgWithoutScopesWhenUserIsNotShared()
+            throws IdentityOAuth2Exception, OrganizationManagementException {
+
+        when(mockOAuth2TokenValidationResponseDTO.isValid()).thenReturn(true);
+        when(mockAccessTokenDO.getAuthzUser()).thenReturn(mockAuthenticatedUser);
+        when(mockAuthenticatedUser.getTenantDomain()).thenReturn(TOKEN_ISSUED_TENANT_DOMAIN);
+        when(mockOrganizationManager.resolveOrganizationId(TOKEN_ISSUED_TENANT_DOMAIN)).thenReturn(
+                TOKEN_ISSUED_ORG_ID);
+        when(mockOrganizationManager.getRelativeDepthBetweenOrganizationsInSameBranch(TOKEN_ISSUED_ORG_ID,
+                SWITCHING_ORG_ID)).thenReturn(1);
+        when(mockOrgApplicationManager.isApplicationSharedWithGivenOrganization(anyString(), anyString(),
+                anyString())).thenReturn(true);
+        when(oAuth2AccessTokenReqDTO.getScope()).thenReturn(new String[0]);
+        mockedAuthzUtil.when(() -> AuthzUtil.getUserIdOfAssociatedUser(any(AuthenticatedUser.class)))
+                .thenThrow(new IdentityOAuth2ClientException("User is not allowed to access the organization"));
+
+        organizationSwitchGrant.validateGrant(oAuthTokenReqMessageContext);
+    }
+
+    @Test
+    public void testSwitchSubOrgWhenUserIsShared() throws IdentityOAuth2Exception, OrganizationManagementException {
+
+        when(mockOAuth2TokenValidationResponseDTO.isValid()).thenReturn(true);
+        when(mockAccessTokenDO.getAuthzUser()).thenReturn(mockAuthenticatedUser);
+        when(mockAuthenticatedUser.getTenantDomain()).thenReturn(TOKEN_ISSUED_TENANT_DOMAIN);
+        when(mockOrganizationManager.resolveOrganizationId(TOKEN_ISSUED_TENANT_DOMAIN)).thenReturn(
+                TOKEN_ISSUED_ORG_ID);
+        when(mockOrganizationManager.getRelativeDepthBetweenOrganizationsInSameBranch(TOKEN_ISSUED_ORG_ID,
+                SWITCHING_ORG_ID)).thenReturn(1);
+        when(mockOrgApplicationManager.isApplicationSharedWithGivenOrganization(anyString(), anyString(),
+                anyString())).thenReturn(true);
+        when(oAuth2AccessTokenReqDTO.getScope()).thenReturn(new String[0]);
+
+        Assert.assertTrue(organizationSwitchGrant.validateGrant(oAuthTokenReqMessageContext));
+        mockedAuthzUtil.verify(() -> AuthzUtil.getUserIdOfAssociatedUser(any(AuthenticatedUser.class)), times(1));
+        Assert.assertEquals(oAuthTokenReqMessageContext.getAuthorizedUser().getAccessingOrganization(),
+                SWITCHING_ORG_ID);
+    }
+
+    @Test
+    public void testSwitchSubOrgWithApplicationToken()
+            throws IdentityOAuth2Exception, OrganizationManagementException {
+
+        when(mockOAuth2TokenValidationResponseDTO.isValid()).thenReturn(true);
+        when(mockAccessTokenDO.getAuthzUser()).thenReturn(mockAuthenticatedUser);
+        when(mockAccessTokenDO.getTokenType()).thenReturn(OAuthConstants.UserType.APPLICATION);
+        when(mockAuthenticatedUser.getTenantDomain()).thenReturn(TOKEN_ISSUED_TENANT_DOMAIN);
+        when(mockOrganizationManager.resolveOrganizationId(TOKEN_ISSUED_TENANT_DOMAIN)).thenReturn(
+                TOKEN_ISSUED_ORG_ID);
+        when(mockOrganizationManager.getRelativeDepthBetweenOrganizationsInSameBranch(TOKEN_ISSUED_ORG_ID,
+                SWITCHING_ORG_ID)).thenReturn(1);
+        when(mockOrgApplicationManager.isApplicationSharedWithGivenOrganization(anyString(), anyString(),
+                anyString())).thenReturn(true);
+        mockedAuthzUtil.when(() -> AuthzUtil.getUserIdOfAssociatedUser(any(AuthenticatedUser.class)))
+                .thenThrow(new IdentityOAuth2ClientException("User is not allowed to access the organization"));
+        try {
+            Assert.assertTrue(organizationSwitchGrant.validateGrant(oAuthTokenReqMessageContext));
+            mockedAuthzUtil.verify(() -> AuthzUtil.getUserIdOfAssociatedUser(any(AuthenticatedUser.class)),
+                    never());
+        } finally {
+            when(mockAccessTokenDO.getTokenType()).thenReturn(OAuthConstants.UserType.APPLICATION_USER);
+        }
+    }
+
     @Test
     public void testSwitchSameOrganization() throws IdentityOAuth2Exception, OrganizationManagementException {
 
@@ -271,6 +345,28 @@ public class OrganizationSwitchGrantTest {
         when(mockAuthenticatedUser.getTenantDomain()).thenReturn(SWITCHING_ORG_TENANT_DOMAIN);
         when(mockOrganizationManager.resolveOrganizationId(APP_RESIDENT_TENANT_DOMAIN)).thenReturn(SWITCHING_ORG_ID);
         organizationSwitchGrant.validateGrant(oAuthTokenReqMessageContext);
+    }
+
+    @Test
+    public void testSwitchBackToAppResidentOrganization()
+            throws IdentityOAuth2Exception, OrganizationManagementException {
+
+        /* When switching back to the app resident organization, the user is already resident in the organization
+        being accessed. Therefore the shared user association should not be validated. */
+        when(mockOAuth2TokenValidationResponseDTO.isValid()).thenReturn(true);
+        when(mockAccessTokenDO.getAuthzUser()).thenReturn(mockAuthenticatedUser);
+        when(mockAuthenticatedUser.getTenantDomain()).thenReturn(SWITCHING_ORG_TENANT_DOMAIN);
+        when(mockAuthenticatedUser.getUserResidentOrganization()).thenReturn(SWITCHING_ORG_ID);
+        when(mockOrganizationManager.resolveOrganizationId(APP_RESIDENT_TENANT_DOMAIN)).thenReturn(SWITCHING_ORG_ID);
+        mockedAuthzUtil.when(() -> AuthzUtil.getUserIdOfAssociatedUser(any(AuthenticatedUser.class)))
+                .thenThrow(new IdentityOAuth2ClientException("User is not allowed to access the organization"));
+        try {
+            organizationSwitchGrant.validateGrant(oAuthTokenReqMessageContext);
+        } finally {
+            when(mockAuthenticatedUser.getUserResidentOrganization()).thenReturn(null);
+            mockedAuthzUtil.when(() -> AuthzUtil.getUserIdOfAssociatedUser(any(AuthenticatedUser.class)))
+                    .thenReturn(IMPERSONATED_SUBJECT_ID);
+        }
     }
 
     @Test(expectedExceptions = IdentityOAuth2ClientException.class)
@@ -347,6 +443,40 @@ public class OrganizationSwitchGrantTest {
         Assert.assertTrue(organizationSwitchGrant.validateGrant(oAuthTokenReqMessageContext));
         Assert.assertNotNull(oAuthTokenReqMessageContext.getProperty(IMPERSONATING_ACTOR), IMPERSONATOR_ID);
         Assert.assertNotNull(oAuthTokenReqMessageContext.getProperty(IMPERSONATED_SUBJECT), IMPERSONATED_SUBJECT_ID);
+    }
+
+    @Test
+    public void testImpersonationAccessTokenSwitchBackToAppResidentOrganization()
+            throws IdentityOAuth2Exception, OrganizationManagementException, NoSuchAlgorithmException, JOSEException {
+
+        /* An impersonated token switching back to the app resident organization should not be validated against a
+        shared user association either. */
+        when(mockOAuth2TokenValidationResponseDTO.isValid()).thenReturn(true);
+        when(mockAccessTokenDO.getAuthzUser()).thenReturn(mockAuthenticatedUser);
+        when(mockAuthenticatedUser.getTenantDomain()).thenReturn(SWITCHING_ORG_TENANT_DOMAIN);
+        when(mockAuthenticatedUser.getUserResidentOrganization()).thenReturn(SWITCHING_ORG_ID);
+        when(mockOrganizationManager.resolveOrganizationId(APP_RESIDENT_TENANT_DOMAIN)).thenReturn(SWITCHING_ORG_ID);
+        when(oAuth2AccessTokenReqDTO.getTenantDomain()).thenReturn("carbon.super");
+        mockedOAuth2Util.when(() -> OAuth2Util.getIdTokenIssuer("carbon.super"))
+                .thenReturn("https://localhost:9443/oauth2/token");
+        mockedAuthzUtil.when(() -> AuthzUtil.getUserIdOfAssociatedUser(any(AuthenticatedUser.class)))
+                .thenThrow(new IdentityOAuth2ClientException("User is not allowed to access the organization"));
+
+        RequestParameter[] requestParameters = new RequestParameter[2];
+        requestParameters[0] = new RequestParameter(OrganizationSwitchGrantConstants.Params.ORG_PARAM, SWITCHING_ORG_ID);
+        requestParameters[1] = new RequestParameter(OrganizationSwitchGrantConstants.Params.TOKEN_PARAM,
+                getImpersonatedAccessToken().serialize());
+        when(oAuth2AccessTokenReqDTO.getRequestParameters()).thenReturn(requestParameters);
+        try {
+            Assert.assertTrue(organizationSwitchGrant.validateGrant(oAuthTokenReqMessageContext));
+            Assert.assertNotNull(oAuthTokenReqMessageContext.getProperty(IMPERSONATING_ACTOR), IMPERSONATOR_ID);
+            Assert.assertNotNull(oAuthTokenReqMessageContext.getProperty(IMPERSONATED_SUBJECT),
+                    IMPERSONATED_SUBJECT_ID);
+        } finally {
+            when(mockAuthenticatedUser.getUserResidentOrganization()).thenReturn(null);
+            mockedAuthzUtil.when(() -> AuthzUtil.getUserIdOfAssociatedUser(any(AuthenticatedUser.class)))
+                    .thenReturn(IMPERSONATED_SUBJECT_ID);
+        }
     }
 
     @Test(dataProvider = "provideTokenTypes")
